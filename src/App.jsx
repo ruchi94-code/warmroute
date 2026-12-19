@@ -1,13 +1,30 @@
-
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  Snowflake, LayoutDashboard, Package, HeartHandshake,
-  ClipboardList, Truck, BarChart3, Users, Settings,
-  Search, Bell, Plus, ArrowUpRight, MapPin, Clock,
-  CheckCircle2, AlertTriangle, ChevronRight, Menu, X,
-  Sparkles, PackageCheck, HandHeart
+  Snowflake,
+  LayoutDashboard,
+  Package,
+  HeartHandshake,
+  ClipboardList,
+  Truck,
+  BarChart3,
+  Settings,
+  Search,
+  Bell,
+  Plus,
+  ArrowUpRight,
+  MapPin,
+  ChevronRight,
+  Menu,
+  X,
+  Sparkles,
+  PackageCheck,
+  HandHeart,
 } from "lucide-react";
 import "./App.css";
+
+// The API Gateway Invoke URL is configured in the project's local .env file.
+// Example: VITE_API_BASE_URL=https://xxxx.execute-api.ap-south-1.amazonaws.com
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/+$/, "");
 
 const navigation = [
   { id: "overview", label: "Overview", icon: LayoutDashboard },
@@ -17,41 +34,8 @@ const navigation = [
   { id: "impact", label: "Impact Reports", icon: BarChart3 },
 ];
 
-const initialDonations = [
-  {
-    id: 1,
-    item: "Winter Blankets",
-    donor: "Community Care Foundation",
-    quantity: 30,
-    location: "Pune, Maharashtra",
-    status: "Available",
-  },
-  {
-    id: 2,
-    item: "Woollen Jackets",
-    donor: "Anonymous Donor",
-    quantity: 15,
-    location: "Pimpri-Chinchwad",
-    status: "Available",
-  },
-  {
-    id: 3,
-    item: "Winter Sweaters",
-    donor: "Helping Hands NGO",
-    quantity: 12,
-    location: "Wakad, Pune",
-    status: "Matched",
-  },
-  {
-    id: 4,
-    item: "Thermal Clothing",
-    donor: "Local Community Group",
-    quantity: 20,
-    location: "Baner, Pune",
-    status: "Available",
-  },
-];
-
+// These shelter and delivery records are temporary preview data.
+// They will be connected to DynamoDB in the next development steps.
 const shelterRequests = [
   {
     id: 1,
@@ -129,12 +113,36 @@ const titles = {
   },
 };
 
+async function readApiResponse(response) {
+  const responseText = await response.text();
+  let result;
+
+  try {
+    result = responseText ? JSON.parse(responseText) : {};
+  } catch {
+    throw new Error("The server returned an invalid response. Please try again.");
+  }
+
+  if (!response.ok || result.success === false) {
+    throw new Error(
+      result.message || `Request failed with HTTP ${response.status}.`
+    );
+  }
+
+  return result;
+}
+
 function App() {
   const [activeTab, setActiveTab] = useState("overview");
   const [mobileMenu, setMobileMenu] = useState(false);
   const [showDonationForm, setShowDonationForm] = useState(false);
   const [search, setSearch] = useState("");
-  const [donations, setDonations] = useState(initialDonations);
+
+  // Donation records are loaded from DynamoDB through API Gateway.
+  const [donations, setDonations] = useState([]);
+  const [loadingDonations, setLoadingDonations] = useState(true);
+  const [savingDonation, setSavingDonation] = useState(false);
+  const [apiError, setApiError] = useState("");
 
   const [formData, setFormData] = useState({
     item: "Winter Blankets",
@@ -143,45 +151,120 @@ function App() {
     location: "",
   });
 
+  useEffect(() => {
+    let isMounted = true;
+
+    async function loadDonations() {
+      if (!API_BASE_URL) {
+        if (isMounted) {
+          setApiError(
+            "AWS API URL is missing. Add VITE_API_BASE_URL to the project .env file and restart Vite."
+          );
+          setLoadingDonations(false);
+        }
+        return;
+      }
+
+      try {
+        const response = await fetch(`${API_BASE_URL}/donations`);
+        const result = await readApiResponse(response);
+        const records = Array.isArray(result.donations)
+          ? result.donations
+          : [];
+
+        if (isMounted) {
+          setDonations(records);
+          setApiError("");
+        }
+      } catch (error) {
+        if (isMounted) {
+          setApiError(
+            error.message || "Unable to connect to the WarmRoute AWS API."
+          );
+        }
+      } finally {
+        if (isMounted) {
+          setLoadingDonations(false);
+        }
+      }
+    }
+
+    loadDonations();
+
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
   const availableItems = donations
     .filter((donation) => donation.status === "Available")
-    .reduce((total, donation) => total + donation.quantity, 0);
+    .reduce((total, donation) => total + Number(donation.quantity || 0), 0);
 
   const filteredDonations = useMemo(() => {
-    const query = search.toLowerCase();
+    const query = search.trim().toLowerCase();
+
+    if (!query) return donations;
 
     return donations.filter((donation) =>
-      `${donation.item} ${donation.donor} ${donation.location}`
+      `${donation.item || ""} ${donation.donor || ""} ${donation.location || ""}`
         .toLowerCase()
         .includes(query)
     );
   }, [donations, search]);
 
-  const handleAddDonation = (event) => {
+  const handleAddDonation = async (event) => {
     event.preventDefault();
 
-    if (!formData.donor.trim() || !formData.location.trim() ||
-        Number(formData.quantity) <= 0) {
+    const quantity = Number(formData.quantity);
+    const item = formData.item.trim();
+    const donor = formData.donor.trim();
+    const location = formData.location.trim();
+
+    if (!API_BASE_URL) {
+      setApiError("AWS API URL is not configured. Check your .env file.");
       return;
     }
 
-    const newDonation = {
-      id: Date.now(),
-      ...formData,
-      quantity: Number(formData.quantity),
-      status: "Available",
-    };
+    if (!item || !donor || !location || !Number.isFinite(quantity) || quantity <= 0) {
+      setApiError("Please enter a valid item, donor, quantity and location.");
+      return;
+    }
 
-    setDonations((previous) => [newDonation, ...previous]);
+    setSavingDonation(true);
+    setApiError("");
 
-    setFormData({
-      item: "Winter Blankets",
-      donor: "",
-      quantity: "",
-      location: "",
-    });
+    try {
+      const response = await fetch(`${API_BASE_URL}/donations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ item, donor, quantity, location }),
+      });
 
-    setShowDonationForm(false);
+      const result = await readApiResponse(response);
+
+      if (!result.donation) {
+        throw new Error("The API did not return the saved donation record.");
+      }
+
+      setDonations((previous) => [
+        result.donation,
+        ...previous.filter((record) => record.id !== result.donation.id),
+      ]);
+
+      setFormData({
+        item: "Winter Blankets",
+        donor: "",
+        quantity: "",
+        location: "",
+      });
+      setShowDonationForm(false);
+    } catch (error) {
+      setApiError(error.message || "Unable to save the donation. Please try again.");
+    } finally {
+      setSavingDonation(false);
+    }
   };
 
   const changePage = (page) => {
@@ -195,7 +278,11 @@ function App() {
   return (
     <div className="app-shell">
       {mobileMenu && (
-        <div className="mobile-backdrop" onClick={() => setMobileMenu(false)} />
+        <div
+          className="mobile-backdrop"
+          onClick={() => setMobileMenu(false)}
+          aria-hidden="true"
+        />
       )}
 
       <aside className={`sidebar ${mobileMenu ? "sidebar-open" : ""}`}>
@@ -207,14 +294,18 @@ function App() {
             <h2>WarmRoute</h2>
             <span>WINTER RELIEF NETWORK</span>
           </div>
-          <button className="close-menu" onClick={() => setMobileMenu(false)}>
+          <button
+            className="close-menu"
+            onClick={() => setMobileMenu(false)}
+            aria-label="Close navigation"
+          >
             <X size={19} />
           </button>
         </div>
 
         <div className="sidebar-section-label">WORKSPACE</div>
 
-        <nav className="navigation">
+        <nav className="navigation" aria-label="Main navigation">
           {navigation.map((item) => {
             const Icon = item.icon;
 
@@ -227,7 +318,7 @@ function App() {
                 <Icon size={19} strokeWidth={1.8} />
                 <span>{item.label}</span>
                 {item.id === "shelters" && (
-                  <span className="nav-count">3</span>
+                  <span className="nav-count">{shelterRequests.length}</span>
                 )}
               </button>
             );
@@ -242,8 +333,10 @@ function App() {
           <p>Small acts of kindness can make a warmer winter.</p>
         </div>
 
-        <button className="nav-item settings-button"
-          onClick={() => alert("Settings module will be added in a later step.")}>
+        <button
+          className="nav-item settings-button"
+          onClick={() => window.alert("Settings module will be added in a later step.")}
+        >
           <Settings size={19} />
           <span>Settings</span>
         </button>
@@ -260,7 +353,11 @@ function App() {
 
       <main className="main-content">
         <header className="topbar">
-          <button className="mobile-menu-button" onClick={() => setMobileMenu(true)}>
+          <button
+            className="mobile-menu-button"
+            onClick={() => setMobileMenu(true)}
+            aria-label="Open navigation"
+          >
             <Menu size={22} />
           </button>
 
@@ -275,13 +372,14 @@ function App() {
               <Search size={17} />
               <input
                 placeholder="Search donations..."
+                aria-label="Search donations"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(event) => setSearch(event.target.value)}
               />
               <span>⌘ K</span>
             </div>
 
-            <button className="notification-button" title="Notifications">
+            <button className="notification-button" title="Notifications" aria-label="Notifications">
               <Bell size={19} />
               <span />
             </button>
@@ -300,16 +398,25 @@ function App() {
 
             <button
               className="primary-button"
-              onClick={() => setShowDonationForm(true)}
+              onClick={() => {
+                setApiError("");
+                setShowDonationForm(true);
+              }}
             >
               <Plus size={18} />
               Add Donation
             </button>
           </div>
 
-          <div className="demo-notice">
+          <div className="demo-notice" role="status" aria-live="polite">
             <Sparkles size={16} />
-            <span>Welcome to WarmRoute. You're viewing the initial demo workspace with sample data.</span>
+            <span>
+              {apiError
+                ? `AWS connection issue: ${apiError}`
+                : loadingDonations
+                  ? "Connecting to WarmRoute AWS database..."
+                  : "Donations are connected to AWS DynamoDB. Shelter and delivery sections currently contain preview data."}
+            </span>
           </div>
 
           {activeTab === "overview" && (
@@ -320,8 +427,8 @@ function App() {
                     <span>Total Donations</span>
                     <div className="stat-icon green"><Package size={19} /></div>
                   </div>
-                  <h2>{donations.length}</h2>
-                  <small>Registered donations</small>
+                  <h2>{loadingDonations ? "—" : donations.length}</h2>
+                  <small>Registered donations in AWS</small>
                 </div>
 
                 <div className="stat-card">
@@ -329,7 +436,7 @@ function App() {
                     <span>Available Items</span>
                     <div className="stat-icon blue"><PackageCheck size={19} /></div>
                   </div>
-                  <h2>{availableItems}</h2>
+                  <h2>{loadingDonations ? "—" : availableItems}</h2>
                   <small>Items ready for allocation</small>
                 </div>
 
@@ -338,8 +445,8 @@ function App() {
                     <span>Active Requests</span>
                     <div className="stat-icon orange"><ClipboardList size={19} /></div>
                   </div>
-                  <h2>12</h2>
-                  <small>From partner shelters</small>
+                  <h2>{shelterRequests.length}</h2>
+                  <small>Preview shelter requests</small>
                 </div>
 
                 <div className="stat-card">
@@ -347,8 +454,8 @@ function App() {
                     <span>Successful Deliveries</span>
                     <div className="stat-icon purple"><Truck size={19} /></div>
                   </div>
-                  <h2>08</h2>
-                  <small>Completed deliveries</small>
+                  <h2>{deliveries.filter((delivery) => delivery.status === "Delivered").length}</h2>
+                  <small>Preview delivery records</small>
                 </div>
               </section>
 
@@ -374,7 +481,7 @@ function App() {
                   <div className="panel-header">
                     <div>
                       <h3>Urgent Shelter Needs</h3>
-                      <p>Requests that need immediate attention</p>
+                      <p>Preview requests that need attention</p>
                     </div>
                     <button className="text-button" onClick={() => changePage("shelters")}>
                       View all <ChevronRight size={16} />
@@ -382,7 +489,7 @@ function App() {
                   </div>
 
                   <div className="request-list">
-                    {shelterRequests.slice(0, 3).map((request) => (
+                    {shelterRequests.map((request) => (
                       <div className="request-row" key={request.id}>
                         <div className="request-icon"><HeartHandshake size={19} /></div>
                         <div className="request-info">
@@ -407,15 +514,24 @@ function App() {
                   <div className="panel-header">
                     <div>
                       <h3>Delivery Overview</h3>
-                      <p>Current delivery activity</p>
+                      <p>Preview delivery activity</p>
                     </div>
                     <div className="activity-icon"><Truck size={20} /></div>
                   </div>
 
                   <div className="delivery-summary">
-                    <div className="delivery-number">08 <span>completed</span></div>
+                    <div className="delivery-number">
+                      {deliveries.filter((delivery) => delivery.status === "Delivered").length}
+                      <span> completed</span>
+                    </div>
                     <div className="delivery-bar">
-                      <div style={{ width: "70%" }} />
+                      <div
+                        style={{
+                          width: `${deliveries.length
+                            ? (deliveries.filter((delivery) => delivery.status === "Delivered").length / deliveries.length) * 100
+                            : 0}%`,
+                        }}
+                      />
                     </div>
                     <div className="delivery-legend">
                       <span><i className="dot green-dot" /> Delivered</span>
@@ -423,8 +539,10 @@ function App() {
                     </div>
                   </div>
 
-                  <button className="outline-button full-button"
-                    onClick={() => changePage("deliveries")}>
+                  <button
+                    className="outline-button full-button"
+                    onClick={() => changePage("deliveries")}
+                  >
                     Track Deliveries <ArrowUpRight size={16} />
                   </button>
                 </div>
@@ -434,13 +552,19 @@ function App() {
                 <div className="panel-header">
                   <div>
                     <h3>Recent Donations</h3>
-                    <p>Latest contributions from our community</p>
+                    <p>Latest contributions loaded from AWS</p>
                   </div>
                   <button className="text-button" onClick={() => changePage("donations")}>
                     View inventory <ChevronRight size={16} />
                   </button>
                 </div>
-                <DonationTable donations={donations.slice(0, 4)} />
+                {loadingDonations ? (
+                  <p className="empty-state">Loading donations from AWS...</p>
+                ) : donations.length === 0 ? (
+                  <p className="empty-state">No donations have been registered yet.</p>
+                ) : (
+                  <DonationTable donations={donations.slice(0, 4)} />
+                )}
               </section>
             </>
           )}
@@ -450,15 +574,20 @@ function App() {
               <div className="panel-header">
                 <div>
                   <h3>All Donations</h3>
-                  <p>{donations.length} registered contributions in the inventory</p>
+                  <p>{loadingDonations ? "Loading records..." : `${donations.length} registered contributions in AWS`}</p>
                 </div>
                 <button className="filter-button" onClick={() => setSearch("")}>
                   <Search size={16} /> Clear Search
                 </button>
               </div>
-              <DonationTable donations={filteredDonations} />
-              {filteredDonations.length === 0 && (
-                <p className="empty-state">No matching donations found.</p>
+              {loadingDonations ? (
+                <p className="empty-state">Loading donations from AWS...</p>
+              ) : filteredDonations.length === 0 ? (
+                <p className="empty-state">
+                  {search ? "No matching donations found." : "No donations have been registered yet."}
+                </p>
+              ) : (
+                <DonationTable donations={filteredDonations} />
               )}
             </section>
           )}
@@ -483,13 +612,16 @@ function App() {
                   </div>
                   <div className="progress-label">
                     <span>Fulfilment progress</span>
-                    <strong>{Math.round(request.fulfilled / request.quantity * 100)}%</strong>
+                    <strong>{Math.round((request.fulfilled / request.quantity) * 100)}%</strong>
                   </div>
                   <div className="progress-track">
-                    <div className="progress-fill" style={{width: `${request.fulfilled / request.quantity * 100}%`}} />
+                    <div
+                      className="progress-fill"
+                      style={{ width: `${(request.fulfilled / request.quantity) * 100}%` }}
+                    />
                   </div>
                   <div className="shelter-footer">
-                    <span>{request.fulfilled} of {request.quantity} fulfilled</span>
+                    <span>{request.fulfilled} of {request.quantity} fulfilled · Preview data</span>
                     <ChevronRight size={17} />
                   </div>
                 </div>
@@ -502,14 +634,20 @@ function App() {
               <div className="panel-header">
                 <div>
                   <h3>Delivery Tracker</h3>
-                  <p>Monitor current volunteer assignments</p>
+                  <p>Preview volunteer assignments – AWS integration pending</p>
                 </div>
-                <span className="live-indicator"><i /> Demo tracker</span>
+                <span className="live-indicator"><i /> Preview data</span>
               </div>
               <div className="table-scroll">
                 <table>
                   <thead>
-                    <tr><th>DELIVERY ID</th><th>ITEM</th><th>VOLUNTEER</th><th>DESTINATION</th><th>STATUS</th></tr>
+                    <tr>
+                      <th>DELIVERY ID</th>
+                      <th>ITEM</th>
+                      <th>VOLUNTEER</th>
+                      <th>DESTINATION</th>
+                      <th>STATUS</th>
+                    </tr>
                   </thead>
                   <tbody>
                     {deliveries.map((delivery) => (
@@ -537,10 +675,26 @@ function App() {
                 </div>
               </div>
               <div className="stats-grid impact-stats">
-                <div className="stat-card"><span>Items Distributed</span><h2>124</h2><small>Sample impact data</small></div>
-                <div className="stat-card"><span>Partner Shelters</span><h2>08</h2><small>Community organisations</small></div>
-                <div className="stat-card"><span>Active Volunteers</span><h2>24</h2><small>People making a difference</small></div>
-                <div className="stat-card"><span>Deliveries Completed</span><h2>08</h2><small>Successfully fulfilled</small></div>
+                <div className="stat-card">
+                  <span>Items Registered</span>
+                  <h2>{loadingDonations ? "—" : donations.reduce((sum, donation) => sum + Number(donation.quantity || 0), 0)}</h2>
+                  <small>From AWS donation records</small>
+                </div>
+                <div className="stat-card">
+                  <span>Partner Shelters</span>
+                  <h2>{shelterRequests.length}</h2>
+                  <small>Preview organisations</small>
+                </div>
+                <div className="stat-card">
+                  <span>Active Volunteers</span>
+                  <h2>—</h2>
+                  <small>Volunteer integration pending</small>
+                </div>
+                <div className="stat-card">
+                  <span>Deliveries Completed</span>
+                  <h2>{deliveries.filter((delivery) => delivery.status === "Delivered").length}</h2>
+                  <small>Preview delivery records</small>
+                </div>
               </div>
             </>
           )}
@@ -553,25 +707,32 @@ function App() {
       </main>
 
       {showDonationForm && (
-        <div className="modal-backdrop" onClick={() => setShowDonationForm(false)}>
-          <div className="donation-modal" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-backdrop" onClick={() => !savingDonation && setShowDonationForm(false)}>
+          <div className="donation-modal" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header">
               <div>
                 <span className="eyebrow">COMMUNITY CONTRIBUTION</span>
                 <h2>Add a Donation</h2>
-                <p>Register winter essentials for distribution.</p>
+                <p>Register winter essentials in the shared AWS inventory.</p>
               </div>
-              <button className="close-modal" onClick={() => setShowDonationForm(false)}>
+              <button
+                className="close-modal"
+                onClick={() => !savingDonation && setShowDonationForm(false)}
+                disabled={savingDonation}
+                aria-label="Close donation form"
+              >
                 <X size={20} />
               </button>
             </div>
 
             <form onSubmit={handleAddDonation}>
-              <label>Donation item</label>
+              <label htmlFor="donation-item">Donation item</label>
               <select
+                id="donation-item"
                 name="item"
                 value={formData.item}
-                onChange={(e) => setFormData({...formData, item: e.target.value})}
+                onChange={(event) => setFormData({ ...formData, item: event.target.value })}
+                disabled={savingDonation}
               >
                 <option>Winter Blankets</option>
                 <option>Woollen Jackets</option>
@@ -580,41 +741,62 @@ function App() {
                 <option>Winter Caps</option>
               </select>
 
-              <label>Donor name</label>
+              <label htmlFor="donation-donor">Donor name</label>
               <input
+                id="donation-donor"
                 name="donor"
                 placeholder="Enter donor or organisation name"
                 value={formData.donor}
-                onChange={(e) => setFormData({...formData, donor: e.target.value})}
+                onChange={(event) => setFormData({ ...formData, donor: event.target.value })}
                 required
+                disabled={savingDonation}
               />
 
-              <label>Quantity (units)</label>
+              <label htmlFor="donation-quantity">Quantity (units)</label>
               <input
+                id="donation-quantity"
                 type="number"
                 name="quantity"
                 min="1"
+                step="1"
                 placeholder="Enter quantity"
                 value={formData.quantity}
-                onChange={(e) => setFormData({...formData, quantity: e.target.value})}
+                onChange={(event) => setFormData({ ...formData, quantity: event.target.value })}
                 required
+                disabled={savingDonation}
               />
 
-              <label>Collection location</label>
+              <label htmlFor="donation-location">Collection location</label>
               <input
+                id="donation-location"
                 name="location"
                 placeholder="City or collection centre"
                 value={formData.location}
-                onChange={(e) => setFormData({...formData, location: e.target.value})}
+                onChange={(event) => setFormData({ ...formData, location: event.target.value })}
                 required
+                disabled={savingDonation}
               />
 
+              {apiError && (
+                <p className="form-error" role="alert">{apiError}</p>
+              )}
+
               <div className="modal-actions">
-                <button type="button" className="cancel-button" onClick={() => setShowDonationForm(false)}>
+                <button
+                  type="button"
+                  className="cancel-button"
+                  onClick={() => setShowDonationForm(false)}
+                  disabled={savingDonation}
+                >
                   Cancel
                 </button>
-                <button type="submit" className="primary-button">
-                  <Plus size={17} /> Save Donation
+                <button
+                  type="submit"
+                  className="primary-button"
+                  disabled={savingDonation}
+                >
+                  <Plus size={17} />
+                  {savingDonation ? "Saving..." : "Save Donation"}
                 </button>
               </div>
             </form>
@@ -626,7 +808,7 @@ function App() {
 }
 
 function StatusBadge({ status }) {
-  const className = status.toLowerCase().replace(" ", "-");
+  const className = status.toLowerCase().replace(/\s+/g, "-");
   return <span className={`status-badge status-${className}`}>{status}</span>;
 }
 
@@ -652,8 +834,12 @@ function DonationTable({ donations }) {
               </td>
               <td>{donation.donor}</td>
               <td>{donation.quantity} units</td>
-              <td><span className="location-text"><MapPin size={14} /> {donation.location}</span></td>
-              <td><StatusBadge status={donation.status} /></td>
+              <td>
+                <span className="location-text">
+                  <MapPin size={14} /> {donation.location}
+                </span>
+              </td>
+              <td><StatusBadge status={donation.status || "Available"} /></td>
             </tr>
           ))}
         </tbody>
