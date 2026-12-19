@@ -34,37 +34,7 @@ const navigation = [
   { id: "impact", label: "Impact Reports", icon: BarChart3 },
 ];
 
-// These shelter and delivery records are temporary preview data.
-// They will be connected to DynamoDB in the next development steps.
-const shelterRequests = [
-  {
-    id: 1,
-    shelter: "Hope Shelter",
-    location: "Pimpri, Pune",
-    item: "Winter Blankets",
-    quantity: 25,
-    priority: "Critical",
-    fulfilled: 5,
-  },
-  {
-    id: 2,
-    shelter: "Helping Hands Centre",
-    location: "Wakad, Pune",
-    item: "Woollen Jackets",
-    quantity: 40,
-    priority: "High",
-    fulfilled: 10,
-  },
-  {
-    id: 3,
-    shelter: "Community Care Home",
-    location: "Baner, Pune",
-    item: "Winter Sweaters",
-    quantity: 20,
-    priority: "Medium",
-    fulfilled: 12,
-  },
-];
+// Delivery records remain preview data until the delivery module is implemented.
 
 const deliveries = [
   {
@@ -142,7 +112,15 @@ function App() {
   const [donations, setDonations] = useState([]);
   const [loadingDonations, setLoadingDonations] = useState(true);
   const [savingDonation, setSavingDonation] = useState(false);
+  const [donationsError, setDonationsError] = useState("");
+
+  const [shelterRequests, setShelterRequests] = useState([]);
+  const [loadingShelters, setLoadingShelters] = useState(true);
+  const [savingShelter, setSavingShelter] = useState(false);
+  const [sheltersError, setSheltersError] = useState("");
   const [apiError, setApiError] = useState("");
+  const [shelterFormError, setShelterFormError] = useState("");
+  const [showShelterForm, setShowShelterForm] = useState(false);
 
   const [formData, setFormData] = useState({
     item: "Winter Blankets",
@@ -151,14 +129,22 @@ function App() {
     location: "",
   });
 
+  const [shelterFormData, setShelterFormData] = useState({
+    shelter: "",
+    location: "",
+    item: "Winter Blankets",
+    quantity: "",
+    priority: "Normal",
+  });
+
   useEffect(() => {
     let isMounted = true;
 
     async function loadDonations() {
       if (!API_BASE_URL) {
         if (isMounted) {
-          setApiError(
-            "AWS API URL is missing. Add VITE_API_BASE_URL to the project .env file and restart Vite."
+          setDonationsError(
+            "AWS API URL is missing. Add VITE_API_BASE_URL to .env and restart Vite."
           );
           setLoadingDonations(false);
         }
@@ -174,22 +160,48 @@ function App() {
 
         if (isMounted) {
           setDonations(records);
-          setApiError("");
+          setDonationsError("");
         }
       } catch (error) {
         if (isMounted) {
-          setApiError(
-            error.message || "Unable to connect to the WarmRoute AWS API."
-          );
+          setDonationsError(error.message || "Unable to load donations from AWS.");
         }
       } finally {
+        if (isMounted) setLoadingDonations(false);
+      }
+    }
+
+    async function loadShelterRequests() {
+      if (!API_BASE_URL) {
         if (isMounted) {
-          setLoadingDonations(false);
+          setSheltersError("AWS API URL is not configured.");
+          setLoadingShelters(false);
         }
+        return;
+      }
+
+      try {
+        const response = await fetch(`${API_BASE_URL}/shelters`);
+        const result = await readApiResponse(response);
+        const records = Array.isArray(result.shelterRequests)
+          ? result.shelterRequests
+          : [];
+
+        if (isMounted) {
+          setShelterRequests(records);
+          setSheltersError("");
+        }
+      } catch (error) {
+        if (isMounted) {
+          setSheltersError(error.message || "Unable to load shelter requests from AWS.");
+        }
+      } finally {
+        if (isMounted) setLoadingShelters(false);
       }
     }
 
     loadDonations();
+    loadShelterRequests();
 
     return () => {
       isMounted = false;
@@ -199,6 +211,15 @@ function App() {
   const availableItems = donations
     .filter((donation) => donation.status === "Available")
     .reduce((total, donation) => total + Number(donation.quantity || 0), 0);
+
+  const activeShelterRequests = shelterRequests.filter(
+    (request) => request.status === "Open" || request.status === "Partially Fulfilled"
+  );
+
+  const priorityRank = { Critical: 0, High: 1, Medium: 2, Normal: 3 };
+  const sortedShelterRequests = [...shelterRequests].sort(
+    (a, b) => (priorityRank[a.priority] ?? 4) - (priorityRank[b.priority] ?? 4)
+  );
 
   const filteredDonations = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -264,6 +285,70 @@ function App() {
       setApiError(error.message || "Unable to save the donation. Please try again.");
     } finally {
       setSavingDonation(false);
+    }
+  };
+
+  const handleCreateShelterRequest = async (event) => {
+    event.preventDefault();
+
+    const shelter = shelterFormData.shelter.trim();
+    const location = shelterFormData.location.trim();
+    const item = shelterFormData.item.trim();
+    const quantity = Number(shelterFormData.quantity);
+    const priority = shelterFormData.priority;
+
+    if (!API_BASE_URL) {
+      setShelterFormError("AWS API URL is not configured. Check your .env file.");
+      return;
+    }
+
+    if (
+      !shelter ||
+      !location ||
+      !item ||
+      !Number.isSafeInteger(quantity) ||
+      quantity <= 0
+    ) {
+      setShelterFormError("Please enter a shelter, location, item and valid whole-number quantity.");
+      return;
+    }
+
+    setSavingShelter(true);
+    setShelterFormError("");
+    setSheltersError("");
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/shelters`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ shelter, location, item, quantity, priority }),
+      });
+
+      const result = await readApiResponse(response);
+
+      if (!result.shelterRequest) {
+        throw new Error("The API did not return the saved shelter request.");
+      }
+
+      setShelterRequests((previous) => [
+        result.shelterRequest,
+        ...previous.filter((record) => record.id !== result.shelterRequest.id),
+      ]);
+
+      setShelterFormData({
+        shelter: "",
+        location: "",
+        item: "Winter Blankets",
+        quantity: "",
+        priority: "Normal",
+      });
+      setShowShelterForm(false);
+    } catch (error) {
+      setShelterFormError(
+        error.message || "Unable to create the shelter request. Please try again."
+      );
+    } finally {
+      setSavingShelter(false);
     }
   };
 
@@ -396,26 +481,41 @@ function App() {
               <p>{currentTitle.description}</p>
             </div>
 
-            <button
-              className="primary-button"
-              onClick={() => {
-                setApiError("");
-                setShowDonationForm(true);
-              }}
-            >
-              <Plus size={18} />
-              Add Donation
-            </button>
+            {(activeTab === "overview" || activeTab === "donations") && (
+              <button
+                className="primary-button"
+                onClick={() => {
+                  setApiError("");
+                  setShowDonationForm(true);
+                }}
+              >
+                <Plus size={18} />
+                Add Donation
+              </button>
+            )}
+
+            {activeTab === "shelters" && (
+              <button
+                className="primary-button"
+                onClick={() => {
+                  setShelterFormError("");
+                  setShowShelterForm(true);
+                }}
+              >
+                <Plus size={18} />
+                New Shelter Request
+              </button>
+            )}
           </div>
 
           <div className="demo-notice" role="status" aria-live="polite">
             <Sparkles size={16} />
             <span>
-              {apiError
-                ? `AWS connection issue: ${apiError}`
-                : loadingDonations
+              {donationsError || sheltersError
+                ? `AWS connection issue: ${[donationsError, sheltersError].filter(Boolean).join(" | ")}`
+                : loadingDonations || loadingShelters
                   ? "Connecting to WarmRoute AWS database..."
-                  : "Donations are connected to AWS DynamoDB. Shelter and delivery sections currently contain preview data."}
+                  : "Donations and shelter requirements are connected to AWS DynamoDB. Delivery records remain preview data."}
             </span>
           </div>
 
@@ -445,8 +545,8 @@ function App() {
                     <span>Active Requests</span>
                     <div className="stat-icon orange"><ClipboardList size={19} /></div>
                   </div>
-                  <h2>{shelterRequests.length}</h2>
-                  <small>Preview shelter requests</small>
+                  <h2>{loadingShelters ? "—" : activeShelterRequests.length}</h2>
+                  <small>Open shelter requests in AWS</small>
                 </div>
 
                 <div className="stat-card">
@@ -481,7 +581,7 @@ function App() {
                   <div className="panel-header">
                     <div>
                       <h3>Urgent Shelter Needs</h3>
-                      <p>Preview requests that need attention</p>
+                      <p>Live requests prioritised by urgency</p>
                     </div>
                     <button className="text-button" onClick={() => changePage("shelters")}>
                       View all <ChevronRight size={16} />
@@ -489,24 +589,35 @@ function App() {
                   </div>
 
                   <div className="request-list">
-                    {shelterRequests.map((request) => (
-                      <div className="request-row" key={request.id}>
-                        <div className="request-icon"><HeartHandshake size={19} /></div>
-                        <div className="request-info">
-                          <strong>{request.shelter}</strong>
-                          <span>{request.item} · {request.quantity} needed</span>
-                          <div className="progress-track">
-                            <div
-                              className="progress-fill"
-                              style={{ width: `${(request.fulfilled / request.quantity) * 100}%` }}
-                            />
+                    {loadingShelters ? (
+                      <p className="empty-state">Loading shelter requests from AWS...</p>
+                    ) : sheltersError ? (
+                      <p className="empty-state">Shelter requests could not be loaded.</p>
+                    ) : sortedShelterRequests.length === 0 ? (
+                      <p className="empty-state">No shelter requests have been registered yet.</p>
+                    ) : (
+                      sortedShelterRequests.slice(0, 3).map((request) => {
+                        const progress = request.quantity > 0
+                          ? Math.min(100, (Number(request.fulfilled || 0) / Number(request.quantity)) * 100)
+                          : 0;
+
+                        return (
+                          <div className="request-row" key={request.id}>
+                            <div className="request-icon"><HeartHandshake size={19} /></div>
+                            <div className="request-info">
+                              <strong>{request.shelter}</strong>
+                              <span>{request.item} · {request.quantity} needed</span>
+                              <div className="progress-track">
+                                <div className="progress-fill" style={{ width: `${progress}%` }} />
+                              </div>
+                            </div>
+                            <span className={`priority priority-${(request.priority || "normal").toLowerCase()}`}>
+                              {request.priority}
+                            </span>
                           </div>
-                        </div>
-                        <span className={`priority priority-${request.priority.toLowerCase()}`}>
-                          {request.priority}
-                        </span>
-                      </div>
-                    ))}
+                        );
+                      })
+                    )}
                   </div>
                 </div>
 
@@ -539,10 +650,7 @@ function App() {
                     </div>
                   </div>
 
-                  <button
-                    className="outline-button full-button"
-                    onClick={() => changePage("deliveries")}
-                  >
+                  <button className="outline-button full-button" onClick={() => changePage("deliveries")}>
                     Track Deliveries <ArrowUpRight size={16} />
                   </button>
                 </div>
@@ -560,6 +668,8 @@ function App() {
                 </div>
                 {loadingDonations ? (
                   <p className="empty-state">Loading donations from AWS...</p>
+                ) : donationsError ? (
+                  <p className="empty-state">Donations could not be loaded.</p>
                 ) : donations.length === 0 ? (
                   <p className="empty-state">No donations have been registered yet.</p>
                 ) : (
@@ -582,6 +692,8 @@ function App() {
               </div>
               {loadingDonations ? (
                 <p className="empty-state">Loading donations from AWS...</p>
+              ) : donationsError ? (
+                <p className="empty-state" role="alert">{donationsError}</p>
               ) : filteredDonations.length === 0 ? (
                 <p className="empty-state">
                   {search ? "No matching donations found." : "No donations have been registered yet."}
@@ -593,39 +705,64 @@ function App() {
           )}
 
           {activeTab === "shelters" && (
-            <section className="shelter-grid">
-              {shelterRequests.map((request) => (
-                <div className="panel shelter-card" key={request.id}>
-                  <div className="shelter-card-top">
-                    <div className="request-icon"><HeartHandshake size={21} /></div>
-                    <span className={`priority priority-${request.priority.toLowerCase()}`}>
-                      {request.priority} Priority
-                    </span>
-                  </div>
-                  <h3>{request.shelter}</h3>
-                  <p className="location-text"><MapPin size={15} /> {request.location}</p>
-                  <div className="shelter-item">
-                    <span>Required item</span><strong>{request.item}</strong>
-                  </div>
-                  <div className="shelter-item">
-                    <span>Quantity required</span><strong>{request.quantity} units</strong>
-                  </div>
-                  <div className="progress-label">
-                    <span>Fulfilment progress</span>
-                    <strong>{Math.round((request.fulfilled / request.quantity) * 100)}%</strong>
-                  </div>
-                  <div className="progress-track">
-                    <div
-                      className="progress-fill"
-                      style={{ width: `${(request.fulfilled / request.quantity) * 100}%` }}
-                    />
-                  </div>
-                  <div className="shelter-footer">
-                    <span>{request.fulfilled} of {request.quantity} fulfilled · Preview data</span>
-                    <ChevronRight size={17} />
-                  </div>
+            <section className="panel page-panel">
+              <div className="panel-header">
+                <div>
+                  <h3>Registered Shelter Requirements</h3>
+                  <p>
+                    {loadingShelters
+                      ? "Loading shelter requests..."
+                      : `${shelterRequests.length} requests stored in AWS DynamoDB`}
+                  </p>
                 </div>
-              ))}
+                <span className="live-indicator"><i /> AWS DynamoDB</span>
+              </div>
+
+              {loadingShelters ? (
+                <p className="empty-state">Loading shelter requirements from AWS...</p>
+              ) : sheltersError ? (
+                <p className="empty-state" role="alert">{sheltersError}</p>
+              ) : shelterRequests.length === 0 ? (
+                <p className="empty-state">No shelter requirements yet. Select New Shelter Request to add the first one.</p>
+              ) : (
+                <div className="shelter-grid">
+                  {sortedShelterRequests.map((request) => {
+                    const progress = request.quantity > 0
+                      ? Math.min(100, Math.round((Number(request.fulfilled || 0) / Number(request.quantity)) * 100))
+                      : 0;
+
+                    return (
+                      <div className="panel shelter-card" key={request.id}>
+                        <div className="shelter-card-top">
+                          <div className="request-icon"><HeartHandshake size={21} /></div>
+                          <span className={`priority priority-${(request.priority || "normal").toLowerCase()}`}>
+                            {request.priority} Priority
+                          </span>
+                        </div>
+                        <h3>{request.shelter}</h3>
+                        <p className="location-text"><MapPin size={15} /> {request.location}</p>
+                        <div className="shelter-item">
+                          <span>Required item</span><strong>{request.item}</strong>
+                        </div>
+                        <div className="shelter-item">
+                          <span>Quantity required</span><strong>{request.quantity} units</strong>
+                        </div>
+                        <div className="progress-label">
+                          <span>Fulfilment progress</span>
+                          <strong>{progress}%</strong>
+                        </div>
+                        <div className="progress-track">
+                          <div className="progress-fill" style={{ width: `${progress}%` }} />
+                        </div>
+                        <div className="shelter-footer">
+                          <span>{request.fulfilled} of {request.quantity} fulfilled · {request.status}</span>
+                          <ChevronRight size={17} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           )}
 
@@ -682,8 +819,8 @@ function App() {
                 </div>
                 <div className="stat-card">
                   <span>Partner Shelters</span>
-                  <h2>{shelterRequests.length}</h2>
-                  <small>Preview organisations</small>
+                  <h2>{loadingShelters ? "—" : new Set(shelterRequests.map((request) => request.shelter)).size}</h2>
+                  <small>Organisations with requests in AWS</small>
                 </div>
                 <div className="stat-card">
                   <span>Active Volunteers</span>
@@ -797,6 +934,117 @@ function App() {
                 >
                   <Plus size={17} />
                   {savingDonation ? "Saving..." : "Save Donation"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {showShelterForm && (
+        <div
+          className="modal-backdrop"
+          onClick={() => !savingShelter && setShowShelterForm(false)}
+        >
+          <div className="donation-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="modal-header">
+              <div>
+                <span className="eyebrow">COMMUNITY REQUIREMENT</span>
+                <h2>Create Shelter Request</h2>
+                <p>Register winter essentials required by a shelter.</p>
+              </div>
+              <button
+                className="close-modal"
+                onClick={() => !savingShelter && setShowShelterForm(false)}
+                disabled={savingShelter}
+                aria-label="Close shelter request form"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateShelterRequest}>
+              <label htmlFor="shelter-name">Shelter or organisation name</label>
+              <input
+                id="shelter-name"
+                name="shelter"
+                placeholder="Enter shelter name"
+                value={shelterFormData.shelter}
+                onChange={(event) => setShelterFormData({ ...shelterFormData, shelter: event.target.value })}
+                required
+                disabled={savingShelter}
+              />
+
+              <label htmlFor="shelter-location">Shelter location</label>
+              <input
+                id="shelter-location"
+                name="location"
+                placeholder="City or area"
+                value={shelterFormData.location}
+                onChange={(event) => setShelterFormData({ ...shelterFormData, location: event.target.value })}
+                required
+                disabled={savingShelter}
+              />
+
+              <label htmlFor="shelter-item">Required winter essential</label>
+              <select
+                id="shelter-item"
+                name="item"
+                value={shelterFormData.item}
+                onChange={(event) => setShelterFormData({ ...shelterFormData, item: event.target.value })}
+                disabled={savingShelter}
+              >
+                <option>Winter Blankets</option>
+                <option>Woollen Jackets</option>
+                <option>Winter Sweaters</option>
+                <option>Thermal Clothing</option>
+                <option>Winter Caps</option>
+              </select>
+
+              <label htmlFor="shelter-quantity">Quantity required (units)</label>
+              <input
+                id="shelter-quantity"
+                type="number"
+                name="quantity"
+                min="1"
+                step="1"
+                placeholder="Enter quantity required"
+                value={shelterFormData.quantity}
+                onChange={(event) => setShelterFormData({ ...shelterFormData, quantity: event.target.value })}
+                required
+                disabled={savingShelter}
+              />
+
+              <label htmlFor="shelter-priority">Urgency level</label>
+              <select
+                id="shelter-priority"
+                name="priority"
+                value={shelterFormData.priority}
+                onChange={(event) => setShelterFormData({ ...shelterFormData, priority: event.target.value })}
+                disabled={savingShelter}
+              >
+                <option value="Critical">Critical</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Normal">Normal</option>
+              </select>
+
+              {shelterFormError && (
+                <p className="form-error" role="alert">{shelterFormError}</p>
+              )}
+
+              <div className="modal-actions">
+                <button
+                  type="button"
+                  className="cancel-button"
+                  onClick={() => setShowShelterForm(false)}
+                  disabled={savingShelter}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="primary-button" disabled={savingShelter}>
+                  <Plus size={17} />
+                  {savingShelter ? "Saving Request..." : "Save Shelter Request"}
                 </button>
               </div>
             </form>
