@@ -2242,3 +2242,200 @@ td {
     width: 100%;
   }
 }
+
+/* =========================================
+   WARМROUTE – LIVE IMPACT DASHBOARD
+   Append this block to the bottom of src/App.css.
+   ========================================= */
+.impact-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.impact-intro-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.impact-refresh-button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.impact-source-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: #89968b;
+  font-size: 12px;
+}
+
+.impact-live-stats {
+  margin-bottom: 0;
+}
+
+.impact-progress-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+}
+
+.impact-progress-panel,
+.impact-breakdown-panel {
+  padding: 20px;
+  min-width: 0;
+}
+
+.impact-progress-panel .panel-header strong {
+  color: #2d6b47;
+  font-size: 22px;
+  white-space: nowrap;
+}
+
+.impact-progress-track {
+  height: 10px;
+  margin: 15px 0 9px;
+}
+
+.impact-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: #8b988e;
+  font-size: 11px;
+}
+
+.impact-breakdown-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+  gap: 15px;
+}
+
+.impact-table th {
+  font-size: 10px;
+}
+
+.impact-table td {
+  font-size: 12px;
+  vertical-align: middle;
+}
+
+.impact-table td strong {
+  display: block;
+  color: #405847;
+  font-size: 12px;
+}
+
+.impact-table-subtext {
+  display: block;
+  margin-top: 4px;
+  color: #8d998f;
+  font-size: 10px;
+}
+
+.impact-priority-list {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  padding: 3px 0 16px;
+}
+
+.impact-priority-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.impact-priority-row strong {
+  color: #34523e;
+  font-size: 16px;
+}
+
+.impact-outstanding-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 0 2px;
+  border-top: 1px solid #edf0eb;
+  color: #718275;
+  font-size: 12px;
+}
+
+.impact-outstanding-note strong {
+  color: #244634;
+  font-size: 21px;
+}
+
+.impact-loading-panel {
+  display: flex;
+  min-height: 180px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: #6e8975;
+}
+
+.impact-loading-panel strong {
+  color: #405b47;
+  font-size: 15px;
+}
+
+.impact-loading-panel span {
+  color: #929e93;
+  font-size: 12px;
+}
+
+.impact-footnote {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 13px 15px;
+  border: 1px solid #dfeadd;
+  border-radius: 8px;
+  background: #eff6ed;
+  color: #52775a;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.impact-footnote svg {
+  flex-shrink: 0;
+}
+
+.spin-icon {
+  animation: impact-spin 1s linear infinite;
+}
+
+@keyframes impact-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (max-width: 1000px) {
+  .impact-breakdown-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .impact-intro {
+    flex-wrap: wrap;
+  }
+
+  .impact-refresh-button {
+    width: 100%;
+  }
+
+  .impact-progress-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .impact-source-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

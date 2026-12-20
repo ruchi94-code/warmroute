@@ -23,6 +23,8 @@ import {
   Target,
   ArrowRight,
   CheckCircle2,
+  Users,
+  AlertTriangle,
 } from "lucide-react";
 import "./App.css";
 
@@ -140,6 +142,12 @@ function App() {
   const [assigningAllocationId, setAssigningAllocationId] = useState("");
   const [deliveryActionId, setDeliveryActionId] = useState("");
   const [deliverySearch, setDeliverySearch] = useState("");
+
+  // Impact metrics are calculated by the backend from live DynamoDB records.
+  const [impactData, setImpactData] = useState(null);
+  const [loadingImpact, setLoadingImpact] = useState(false);
+  const [impactError, setImpactError] = useState("");
+  const [impactRefreshKey, setImpactRefreshKey] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
@@ -302,6 +310,44 @@ function App() {
       isMounted = false;
     };
   }, [activeTab, deliveryRefreshKey]);
+
+  useEffect(() => {
+    if (activeTab !== "impact") return undefined;
+
+    let isMounted = true;
+
+    async function loadImpact() {
+      if (!API_BASE_URL) {
+        if (isMounted) {
+          setImpactError("AWS API URL is not configured. Check your .env file.");
+          setLoadingImpact(false);
+        }
+        return;
+      }
+
+      setLoadingImpact(true);
+      setImpactError("");
+
+      try {
+        const response = await fetch(`${API_BASE_URL}/impact`);
+        const result = await readApiResponse(response);
+        if (isMounted) {
+          setImpactData(result);
+          setImpactError("");
+        }
+      } catch (error) {
+        if (isMounted) {
+          setImpactError(error.message || "Unable to load impact metrics from AWS.");
+          setImpactData(null);
+        }
+      } finally {
+        if (isMounted) setLoadingImpact(false);
+      }
+    }
+
+    loadImpact();
+    return () => { isMounted = false; };
+  }, [activeTab, impactRefreshKey]);
 
   const availableItems = donations
     .filter((donation) => donation.status === "Available")
@@ -1423,37 +1469,191 @@ function App() {
           )}
 
           {activeTab === "impact" && (
-            <>
+            <section className="impact-page">
               <div className="impact-intro panel">
                 <div className="impact-heart"><HeartHandshake size={35} /></div>
-                <div>
+                <div className="impact-intro-copy">
                   <h2>Every contribution creates a warmer tomorrow.</h2>
-                  <p>Our community is working together to make winter safer and more comfortable.</p>
+                  <p>Live impact figures calculated from donations, shelter requests, allocations and delivery records stored in AWS.</p>
                 </div>
+                <button
+                  type="button"
+                  className="outline-button impact-refresh-button"
+                  onClick={() => setImpactRefreshKey((value) => value + 1)}
+                  disabled={loadingImpact}
+                >
+                  <RefreshCw size={16} className={loadingImpact ? "spin-icon" : ""} />
+                  {loadingImpact ? "Refreshing..." : "Refresh metrics"}
+                </button>
               </div>
-              <div className="stats-grid impact-stats">
-                <div className="stat-card">
-                  <span>Items Registered</span>
-                  <h2>{loadingDonations ? "—" : donations.reduce((sum, donation) => sum + Number(donation.quantity || 0), 0)}</h2>
-                  <small>From AWS donation records</small>
+
+              {impactError && (
+                <div className="delivery-feedback delivery-feedback-error">
+                  <AlertTriangle size={18} /> {impactError}
                 </div>
-                <div className="stat-card">
-                  <span>Partner Shelters</span>
-                  <h2>{loadingShelters ? "—" : new Set(shelterRequests.map((request) => request.shelter)).size}</h2>
-                  <small>Organisations with requests in AWS</small>
+              )}
+
+              {loadingImpact && !impactData ? (
+                <div className="panel impact-loading-panel">
+                  <RefreshCw size={24} className="spin-icon" />
+                  <strong>Calculating live community impact...</strong>
+                  <span>Reading current records from Amazon DynamoDB.</span>
                 </div>
-                <div className="stat-card">
-                  <span>Active Volunteers</span>
-                  <h2>{loadingDeliveries ? "—" : activeVolunteerCount}</h2>
-                  <small>With an unfinished delivery</small>
-                </div>
-                <div className="stat-card">
-                  <span>Deliveries Completed</span>
-                  <h2>{loadingDeliveries ? "—" : completedDeliveries.length}</h2>
-                  <small>Confirmed delivery records in AWS</small>
-                </div>
-              </div>
-            </>
+              ) : impactData ? (
+                <>
+                  <div className="impact-source-row">
+                    <span className="live-indicator"><i /> {impactData.dataSource || "Amazon DynamoDB"}</span>
+                    <span>Updated {impactData.generatedAt ? new Date(impactData.generatedAt).toLocaleString() : "just now"}</span>
+                  </div>
+
+                  <div className="stats-grid impact-stats impact-live-stats">
+                    <div className="stat-card">
+                      <div className="stat-top"><span>Items Donated</span><div className="stat-icon green"><Package size={19} /></div></div>
+                      <h2>{impactData.metrics?.totalItemsDonated ?? 0}</h2>
+                      <small>{impactData.metrics?.totalDonationRecords ?? 0} donation records · original quantities</small>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-top"><span>Available Stock</span><div className="stat-icon blue"><PackageCheck size={19} /></div></div>
+                      <h2>{impactData.metrics?.availableItems ?? 0}</h2>
+                      <small>Units not yet allocated</small>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-top"><span>Items Allocated</span><div className="stat-icon orange"><ClipboardList size={19} /></div></div>
+                      <h2>{impactData.metrics?.allocatedItems ?? 0}</h2>
+                      <small>Reserved for shelter requests</small>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-top"><span>Items Delivered</span><div className="stat-icon purple"><Truck size={19} /></div></div>
+                      <h2>{impactData.metrics?.itemsDelivered ?? 0}</h2>
+                      <small>Confirmed delivered quantities</small>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-top"><span>Partner Shelters</span><div className="stat-icon green"><HeartHandshake size={19} /></div></div>
+                      <h2>{impactData.metrics?.partnerShelters ?? 0}</h2>
+                      <small>{impactData.metrics?.totalShelterRequests ?? 0} recorded requests</small>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-top"><span>Active Volunteers</span><div className="stat-icon blue"><Users size={19} /></div></div>
+                      <h2>{impactData.metrics?.activeVolunteers ?? 0}</h2>
+                      <small>With an unfinished delivery</small>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-top"><span>Active Deliveries</span><div className="stat-icon orange"><Truck size={19} /></div></div>
+                      <h2>{impactData.metrics?.activeDeliveries ?? 0}</h2>
+                      <small>Assigned or picked up</small>
+                    </div>
+                    <div className="stat-card">
+                      <div className="stat-top"><span>Completed Deliveries</span><div className="stat-icon purple"><CheckCircle2 size={19} /></div></div>
+                      <h2>{impactData.metrics?.completedDeliveries ?? 0}</h2>
+                      <small>Confirmed delivery records</small>
+                    </div>
+                  </div>
+
+                  <div className="impact-progress-grid">
+                    <section className="panel impact-progress-panel">
+                      <div className="panel-header">
+                        <div><h3>Shelter Allocation Coverage</h3><p>Quantity reserved against total requested</p></div>
+                        <strong>{impactData.metrics?.allocationCoveragePercent ?? 0}%</strong>
+                      </div>
+                      <div className="progress-track impact-progress-track"><div className="progress-fill" style={{ width: `${Math.min(100, Number(impactData.metrics?.allocationCoveragePercent || 0))}%` }} /></div>
+                      <div className="impact-progress-meta"><span>{impactData.metrics?.allocatedItems ?? 0} allocated</span><span>{impactData.metrics?.totalItemsRequested ?? 0} requested</span></div>
+                    </section>
+                    <section className="panel impact-progress-panel">
+                      <div className="panel-header">
+                        <div><h3>Delivery Completion</h3><p>Delivered quantity against allocated quantity</p></div>
+                        <strong>{impactData.metrics?.deliveryCompletionPercent ?? 0}%</strong>
+                      </div>
+                      <div className="progress-track impact-progress-track"><div className="progress-fill" style={{ width: `${Math.min(100, Number(impactData.metrics?.deliveryCompletionPercent || 0))}%` }} /></div>
+                      <div className="impact-progress-meta"><span>{impactData.metrics?.itemsDelivered ?? 0} delivered</span><span>{impactData.metrics?.allocatedItems ?? 0} allocated</span></div>
+                    </section>
+                  </div>
+
+                  <div className="impact-breakdown-grid">
+                    <section className="panel impact-breakdown-panel">
+                      <div className="panel-header">
+                        <div><h3>Donation Inventory Breakdown</h3><p>Original donations compared with current stock</p></div>
+                      </div>
+                      {(impactData.donationBreakdown || []).length === 0 ? (
+                        <p className="empty-state">No donation records are available.</p>
+                      ) : (
+                        <div className="table-scroll">
+                          <table className="impact-table">
+                            <thead><tr><th>ITEM</th><th>DONATED</th><th>AVAILABLE</th><th>ALLOCATED</th></tr></thead>
+                            <tbody>
+                              {impactData.donationBreakdown.map((row) => (
+                                <tr key={row.item}>
+                                  <td><strong>{row.item}</strong></td>
+                                  <td>{row.donatedQuantity}</td>
+                                  <td>{row.availableQuantity}</td>
+                                  <td>{row.allocatedQuantity}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </section>
+
+                    <section className="panel impact-breakdown-panel">
+                      <div className="panel-header">
+                        <div><h3>Urgency Overview</h3><p>Number of shelter requests by priority</p></div>
+                      </div>
+                      <div className="impact-priority-list">
+                        {[
+                          ["Critical", "priority-critical"],
+                          ["High", "priority-high"],
+                          ["Medium", "priority-medium"],
+                          ["Normal", "priority-normal"]
+                        ].map(([priority, className]) => (
+                          <div className="impact-priority-row" key={priority}>
+                            <span className={`priority ${className}`}>{priority}</span>
+                            <strong>{impactData.priorityCounts?.[priority] ?? 0}</strong>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="impact-outstanding-note">
+                        <span>Items still needed</span>
+                        <strong>{impactData.metrics?.itemsStillNeeded ?? 0}</strong>
+                      </div>
+                    </section>
+                  </div>
+
+                  <section className="panel impact-breakdown-panel">
+                    <div className="panel-header">
+                      <div><h3>Shelter Fulfilment Details</h3><p>Allocation and delivery quantities are shown separately</p></div>
+                    </div>
+                    {(impactData.shelterBreakdown || []).length === 0 ? (
+                      <p className="empty-state">No shelter requirements have been registered.</p>
+                    ) : (
+                      <div className="table-scroll">
+                        <table className="impact-table">
+                          <thead><tr><th>SHELTER</th><th>ITEM</th><th>PRIORITY</th><th>REQUESTED</th><th>ALLOCATED</th><th>DELIVERED</th><th>TO ALLOCATE</th></tr></thead>
+                          <tbody>
+                            {impactData.shelterBreakdown.map((row) => (
+                              <tr key={row.id}>
+                                <td><strong>{row.shelter}</strong><small className="impact-table-subtext">{row.location}</small></td>
+                                <td>{row.item}</td>
+                                <td><span className={`priority priority-${String(row.priority || "Normal").toLowerCase()}`}>{row.priority || "Normal"}</span></td>
+                                <td>{row.requestedQuantity}</td>
+                                <td>{row.allocatedQuantity}</td>
+                                <td>{row.deliveredQuantity}</td>
+                                <td>{row.remainingQuantity}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+
+                  <div className="impact-footnote">
+                    <CheckCircle2 size={16} /> Allocation means stock is reserved for a shelter. Only a delivery marked Delivered is counted as delivered impact.
+                  </div>
+                </>
+              ) : !impactError ? (
+                <div className="panel impact-loading-panel"><strong>No impact data is available yet.</strong></div>
+              ) : null}
+            </section>
           )}
 
           <footer className="footer">
