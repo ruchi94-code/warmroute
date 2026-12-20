@@ -39,32 +39,6 @@ const navigation = [
   { id: "impact", label: "Impact Reports", icon: BarChart3 },
 ];
 
-// Delivery records remain preview data until the delivery module is implemented.
-
-const deliveries = [
-  {
-    id: "WR-1001",
-    item: "Winter Blankets",
-    volunteer: "Volunteer A",
-    shelter: "Hope Shelter",
-    status: "In Progress",
-  },
-  {
-    id: "WR-1002",
-    item: "Woollen Jackets",
-    volunteer: "Volunteer B",
-    shelter: "Helping Hands Centre",
-    status: "Delivered",
-  },
-  {
-    id: "WR-1003",
-    item: "Winter Sweaters",
-    volunteer: "Volunteer C",
-    shelter: "Community Care Home",
-    status: "Pending",
-  },
-];
-
 const titles = {
   overview: {
     title: "Good afternoon, Team!",
@@ -154,6 +128,18 @@ function App() {
   const [allocationQuantities, setAllocationQuantities] = useState({});
   const [allocatingMatchKey, setAllocatingMatchKey] = useState("");
   const [allocationMessage, setAllocationMessage] = useState("");
+
+  // Allocations and deliveries are loaded from the Step 6 AWS endpoints.
+  const [allocations, setAllocations] = useState([]);
+  const [deliveries, setDeliveries] = useState([]);
+  const [loadingDeliveries, setLoadingDeliveries] = useState(false);
+  const [deliveriesError, setDeliveriesError] = useState("");
+  const [deliveryActionMessage, setDeliveryActionMessage] = useState("");
+  const [deliveryRefreshKey, setDeliveryRefreshKey] = useState(0);
+  const [volunteerNames, setVolunteerNames] = useState({});
+  const [assigningAllocationId, setAssigningAllocationId] = useState("");
+  const [deliveryActionId, setDeliveryActionId] = useState("");
+  const [deliverySearch, setDeliverySearch] = useState("");
 
   useEffect(() => {
     let isMounted = true;
@@ -267,13 +253,81 @@ function App() {
     };
   }, [activeTab, matchRefreshKey]);
 
+  useEffect(() => {
+    if (!["overview", "deliveries", "impact"].includes(activeTab)) {
+      return undefined;
+    }
+
+    let isMounted = true;
+
+    async function loadDeliveryData() {
+      if (!API_BASE_URL) {
+        if (isMounted) {
+          setDeliveriesError("AWS API URL is not configured. Check your .env file.");
+          setLoadingDeliveries(false);
+        }
+        return;
+      }
+
+      setLoadingDeliveries(true);
+      setDeliveriesError("");
+
+      try {
+        const [allocationsResponse, deliveriesResponse] = await Promise.all([
+          fetch(`${API_BASE_URL}/allocations`),
+          fetch(`${API_BASE_URL}/deliveries`),
+        ]);
+
+        const [allocationsResult, deliveriesResult] = await Promise.all([
+          readApiResponse(allocationsResponse),
+          readApiResponse(deliveriesResponse),
+        ]);
+
+        if (isMounted) {
+          setAllocations(Array.isArray(allocationsResult.allocations) ? allocationsResult.allocations : []);
+          setDeliveries(Array.isArray(deliveriesResult.deliveries) ? deliveriesResult.deliveries : []);
+        }
+      } catch (error) {
+        if (isMounted) {
+          setDeliveriesError(error.message || "Unable to load delivery data from AWS.");
+        }
+      } finally {
+        if (isMounted) setLoadingDeliveries(false);
+      }
+    }
+
+    loadDeliveryData();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [activeTab, deliveryRefreshKey]);
+
   const availableItems = donations
     .filter((donation) => donation.status === "Available")
     .reduce((total, donation) => total + Number(donation.quantity || 0), 0);
 
   const activeShelterRequests = shelterRequests.filter(
-    (request) => request.status === "Open" || request.status === "Partially Fulfilled"
+    (request) => Number(request.remaining ?? (Number(request.quantity || 0) - Number(request.fulfilled || 0))) > 0
   );
+
+  const pendingAllocations = allocations.filter((allocation) => allocation.status === "Allocated");
+  const completedDeliveries = deliveries.filter((delivery) => delivery.status === "Delivered");
+  const activeVolunteerCount = new Set(
+    deliveries
+      .filter((delivery) => delivery.status !== "Delivered" && delivery.volunteerName)
+      .map((delivery) => delivery.volunteerName)
+  ).size;
+
+  const filteredDeliveries = useMemo(() => {
+    const query = deliverySearch.trim().toLowerCase();
+    if (!query) return deliveries;
+    return deliveries.filter((delivery) =>
+      `${delivery.id || ""} ${delivery.item || ""} ${delivery.volunteerName || ""} ${delivery.shelter || ""} ${delivery.location || ""} ${delivery.status || ""}`
+        .toLowerCase()
+        .includes(query)
+    );
+  }, [deliveries, deliverySearch]);
 
   const priorityRank = { Critical: 0, High: 1, Medium: 2, Normal: 3 };
   const sortedShelterRequests = [...shelterRequests].sort(
@@ -471,9 +525,10 @@ function App() {
           ...request,
           fulfilled: allocation.fulfilledQuantity,
           remaining: allocation.remainingShelterRequirement,
+          allocatedQuantity: allocation.fulfilledQuantity,
           status: Number(allocation.remainingShelterRequirement) === 0
-            ? "Fulfilled"
-            : "Partially Fulfilled",
+            ? "Allocated"
+            : "Partially Allocated",
         };
       }));
 
@@ -492,6 +547,93 @@ function App() {
       setMatchesError(error.message || "Allocation failed. Refresh recommendations and try again.");
     } finally {
       setAllocatingMatchKey("");
+    }
+  };
+
+  const handleAssignVolunteer = async (allocation) => {
+    const volunteerName = String(volunteerNames[allocation.id] || "").trim();
+
+    if (!volunteerName) {
+      setDeliveriesError("Enter a volunteer name before assigning this delivery.");
+      return;
+    }
+
+    if (!API_BASE_URL) {
+      setDeliveriesError("AWS API URL is not configured. Check your .env file.");
+      return;
+    }
+
+    setAssigningAllocationId(allocation.id);
+    setDeliveriesError("");
+    setDeliveryActionMessage("");
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/deliveries`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          allocationId: allocation.id,
+          volunteerName,
+        }),
+      });
+
+      const result = await readApiResponse(response);
+      if (!result.delivery) {
+        throw new Error("The API did not return the created delivery record.");
+      }
+
+      setDeliveryActionMessage(
+        `Delivery assigned to ${result.delivery.volunteerName} for ${result.delivery.shelter}.`
+      );
+      setVolunteerNames((previous) => {
+        const next = { ...previous };
+        delete next[allocation.id];
+        return next;
+      });
+      setDeliveryRefreshKey((previous) => previous + 1);
+    } catch (error) {
+      setDeliveriesError(error.message || "Unable to assign the volunteer. Refresh and try again.");
+    } finally {
+      setAssigningAllocationId("");
+    }
+  };
+
+  const handleUpdateDeliveryStatus = async (delivery, nextStatus) => {
+    if (nextStatus === "Delivered") {
+      const confirmed = window.confirm(
+        `Confirm that ${delivery.quantity} ${delivery.item} have actually been delivered to ${delivery.shelter}?`
+      );
+      if (!confirmed) return;
+    }
+
+    setDeliveryActionId(delivery.id);
+    setDeliveriesError("");
+    setDeliveryActionMessage("");
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/deliveries/update`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          deliveryId: delivery.id,
+          status: nextStatus,
+        }),
+      });
+
+      const result = await readApiResponse(response);
+      setDeliveryActionMessage(result.message || `Delivery status updated to ${nextStatus}.`);
+
+      if (nextStatus === "Delivered") {
+        const shelterResponse = await fetch(`${API_BASE_URL}/shelters`);
+        const shelterResult = await readApiResponse(shelterResponse);
+        setShelterRequests(Array.isArray(shelterResult.shelterRequests) ? shelterResult.shelterRequests : []);
+      }
+
+      setDeliveryRefreshKey((previous) => previous + 1);
+    } catch (error) {
+      setDeliveriesError(error.message || "Unable to update the delivery. Refresh and try again.");
+    } finally {
+      setDeliveryActionId("");
     }
   };
 
@@ -599,7 +741,7 @@ function App() {
             <div className="search-box">
               <Search size={17} />
               <input
-                placeholder="Search donations..."
+                placeholder={activeTab === "deliveries" ? "Search deliveries..." : "Search donations..."}
                 aria-label="Search donations"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
@@ -660,6 +802,17 @@ function App() {
                 {loadingMatches ? "Refreshing..." : "Refresh Matches"}
               </button>
             )}
+
+            {activeTab === "deliveries" && (
+              <button
+                className="primary-button"
+                onClick={() => setDeliveryRefreshKey((previous) => previous + 1)}
+                disabled={loadingDeliveries || Boolean(assigningAllocationId) || Boolean(deliveryActionId)}
+              >
+                <RefreshCw size={17} className={loadingDeliveries ? "matching-spin" : ""} />
+                {loadingDeliveries ? "Refreshing..." : "Refresh Deliveries"}
+              </button>
+            )}
           </div>
 
           <div className="demo-notice" role="status" aria-live="polite">
@@ -669,7 +822,7 @@ function App() {
                 ? `AWS connection issue: ${[donationsError, sheltersError].filter(Boolean).join(" | ")}`
                 : loadingDonations || loadingShelters
                   ? "Connecting to WarmRoute AWS database..."
-                  : "Donations, shelter requirements and matching are connected to AWS DynamoDB. Delivery records remain preview data."}
+                  : "Donations, shelter requests, matching and delivery tracking are connected to AWS DynamoDB."}
             </span>
           </div>
 
@@ -708,8 +861,8 @@ function App() {
                     <span>Successful Deliveries</span>
                     <div className="stat-icon purple"><Truck size={19} /></div>
                   </div>
-                  <h2>{deliveries.filter((delivery) => delivery.status === "Delivered").length}</h2>
-                  <small>Preview delivery records</small>
+                  <h2>{loadingDeliveries ? "—" : completedDeliveries.length}</h2>
+                  <small>Confirmed deliveries in AWS</small>
                 </div>
               </section>
 
@@ -779,28 +932,28 @@ function App() {
                   <div className="panel-header">
                     <div>
                       <h3>Delivery Overview</h3>
-                      <p>Preview delivery activity</p>
+                      <p>Live volunteer activity from AWS</p>
                     </div>
                     <div className="activity-icon"><Truck size={20} /></div>
                   </div>
 
                   <div className="delivery-summary">
                     <div className="delivery-number">
-                      {deliveries.filter((delivery) => delivery.status === "Delivered").length}
+                      {loadingDeliveries ? "—" : completedDeliveries.length}
                       <span> completed</span>
                     </div>
                     <div className="delivery-bar">
                       <div
                         style={{
                           width: `${deliveries.length
-                            ? (deliveries.filter((delivery) => delivery.status === "Delivered").length / deliveries.length) * 100
+                            ? (completedDeliveries.length / deliveries.length) * 100
                             : 0}%`,
                         }}
                       />
                     </div>
                     <div className="delivery-legend">
                       <span><i className="dot green-dot" /> Delivered</span>
-                      <span><i className="dot orange-dot" /> In progress</span>
+                      <span><i className="dot orange-dot" /> In progress ({deliveries.filter((delivery) => delivery.status !== "Delivered").length})</span>
                     </div>
                   </div>
 
@@ -881,8 +1034,10 @@ function App() {
               ) : (
                 <div className="shelter-grid">
                   {sortedShelterRequests.map((request) => {
+                    const allocatedQuantity = Number(request.allocatedQuantity ?? request.fulfilled ?? 0);
+                    const deliveredQuantity = Number(request.deliveredQuantity || 0);
                     const progress = request.quantity > 0
-                      ? Math.min(100, Math.round((Number(request.fulfilled || 0) / Number(request.quantity)) * 100))
+                      ? Math.min(100, Math.round((allocatedQuantity / Number(request.quantity)) * 100))
                       : 0;
 
                     return (
@@ -902,14 +1057,14 @@ function App() {
                           <span>Quantity required</span><strong>{request.quantity} units</strong>
                         </div>
                         <div className="progress-label">
-                          <span>Fulfilment progress</span>
+                          <span>Allocation progress</span>
                           <strong>{progress}%</strong>
                         </div>
                         <div className="progress-track">
                           <div className="progress-fill" style={{ width: `${progress}%` }} />
                         </div>
                         <div className="shelter-footer">
-                          <span>{request.fulfilled} of {request.quantity} fulfilled · {request.status}</span>
+                          <span>{allocatedQuantity} allocated · {deliveredQuantity} delivered · {request.status}</span>
                           <ChevronRight size={17} />
                         </div>
                       </div>
@@ -1100,38 +1255,170 @@ function App() {
           )}
 
           {activeTab === "deliveries" && (
-            <section className="panel page-panel">
-              <div className="panel-header">
-                <div>
-                  <h3>Delivery Tracker</h3>
-                  <p>Preview volunteer assignments – AWS integration pending</p>
+            <section className="delivery-page">
+              <div className="delivery-stats-grid">
+                <div className="stat-card">
+                  <div className="stat-top"><span>Awaiting Assignment</span><div className="stat-icon orange"><ClipboardList size={19} /></div></div>
+                  <h2>{loadingDeliveries ? "—" : pendingAllocations.length}</h2>
+                  <small>Allocated lots ready for volunteers</small>
                 </div>
-                <span className="live-indicator"><i /> Preview data</span>
+                <div className="stat-card">
+                  <div className="stat-top"><span>Active Deliveries</span><div className="stat-icon blue"><Truck size={19} /></div></div>
+                  <h2>{loadingDeliveries ? "—" : deliveries.filter((delivery) => delivery.status !== "Delivered").length}</h2>
+                  <small>Assigned or picked up</small>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-top"><span>Completed Deliveries</span><div className="stat-icon green"><CheckCircle2 size={19} /></div></div>
+                  <h2>{loadingDeliveries ? "—" : completedDeliveries.length}</h2>
+                  <small>Confirmed as delivered</small>
+                </div>
+                <div className="stat-card">
+                  <div className="stat-top"><span>Active Volunteers</span><div className="stat-icon purple"><HandHeart size={19} /></div></div>
+                  <h2>{loadingDeliveries ? "—" : activeVolunteerCount}</h2>
+                  <small>With an unfinished delivery</small>
+                </div>
               </div>
-              <div className="table-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>DELIVERY ID</th>
-                      <th>ITEM</th>
-                      <th>VOLUNTEER</th>
-                      <th>DESTINATION</th>
-                      <th>STATUS</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {deliveries.map((delivery) => (
-                      <tr key={delivery.id}>
-                        <td className="id-cell">{delivery.id}</td>
-                        <td>{delivery.item}</td>
-                        <td>{delivery.volunteer}</td>
-                        <td>{delivery.shelter}</td>
-                        <td><StatusBadge status={delivery.status} /></td>
-                      </tr>
+
+              {deliveryActionMessage && (
+                <div className="delivery-feedback delivery-feedback-success" role="status">
+                  <CheckCircle2 size={18} /> {deliveryActionMessage}
+                </div>
+              )}
+              {deliveriesError && (
+                <div className="delivery-feedback delivery-feedback-error" role="alert">
+                  <X size={18} /> {deliveriesError}
+                </div>
+              )}
+
+              <section className="panel delivery-panel">
+                <div className="panel-header">
+                  <div>
+                    <h3>Allocations Awaiting Volunteers</h3>
+                    <p>{loadingDeliveries ? "Loading allocations..." : `${pendingAllocations.length} allocated lot${pendingAllocations.length === 1 ? "" : "s"} ready for assignment`}</p>
+                  </div>
+                  <span className="live-indicator"><i /> AWS DynamoDB</span>
+                </div>
+
+                {loadingDeliveries ? (
+                  <p className="empty-state">Loading allocation records from AWS...</p>
+                ) : deliveriesError ? (
+                  <p className="empty-state">Allocation records could not be loaded.</p>
+                ) : pendingAllocations.length === 0 ? (
+                  <div className="delivery-empty-state">
+                    <PackageCheck size={30} />
+                    <strong>No allocations are waiting for volunteer assignment.</strong>
+                    <span>Newly allocated donations will appear here.</span>
+                  </div>
+                ) : (
+                  <div className="delivery-allocation-grid">
+                    {pendingAllocations.map((allocation) => (
+                      <article className="delivery-allocation-card" key={allocation.id}>
+                        <div className="delivery-card-top">
+                          <div className="delivery-item-icon"><Package size={20} /></div>
+                          <StatusBadge status={allocation.status || "Allocated"} />
+                        </div>
+                        <h4>{allocation.item}</h4>
+                        <div className="delivery-detail-row"><span>Donor</span><strong>{allocation.donor || "—"}</strong></div>
+                        <div className="delivery-detail-row"><span>Shelter</span><strong>{allocation.shelter || "—"}</strong></div>
+                        <div className="delivery-detail-row"><span>Destination</span><strong><MapPin size={13} /> {allocation.location || "—"}</strong></div>
+                        <div className="delivery-detail-row"><span>Allocated quantity</span><strong>{allocation.quantity} units</strong></div>
+                        <div className="delivery-detail-row"><span>Priority</span><strong className={`delivery-priority delivery-priority-${String(allocation.priority || "normal").toLowerCase()}`}>{allocation.priority || "Normal"}</strong></div>
+                        <label className="delivery-input-label" htmlFor={`volunteer-${allocation.id}`}>Assign volunteer</label>
+                        <div className="delivery-assign-controls">
+                          <input
+                            id={`volunteer-${allocation.id}`}
+                            type="text"
+                            placeholder="Enter volunteer name"
+                            value={volunteerNames[allocation.id] || ""}
+                            onChange={(event) => setVolunteerNames((previous) => ({ ...previous, [allocation.id]: event.target.value }))}
+                            disabled={Boolean(assigningAllocationId) || Boolean(deliveryActionId)}
+                          />
+                          <button
+                            className="primary-button"
+                            type="button"
+                            onClick={() => handleAssignVolunteer(allocation)}
+                            disabled={Boolean(assigningAllocationId) || Boolean(deliveryActionId) || !String(volunteerNames[allocation.id] || "").trim()}
+                          >
+                            {assigningAllocationId === allocation.id ? "Assigning..." : "Assign"}
+                          </button>
+                        </div>
+                      </article>
                     ))}
-                  </tbody>
-                </table>
-              </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="panel delivery-panel">
+                <div className="panel-header delivery-history-header">
+                  <div>
+                    <h3>Volunteer Delivery Tracker</h3>
+                    <p>{loadingDeliveries ? "Loading delivery history..." : `${deliveries.length} delivery record${deliveries.length === 1 ? "" : "s"} stored in AWS`}</p>
+                  </div>
+                  <div className="delivery-search">
+                    <Search size={16} />
+                    <input
+                      type="search"
+                      placeholder="Search deliveries..."
+                      value={deliverySearch}
+                      onChange={(event) => setDeliverySearch(event.target.value)}
+                    />
+                  </div>
+                </div>
+
+                {loadingDeliveries ? (
+                  <p className="empty-state">Loading delivery records from AWS...</p>
+                ) : deliveriesError ? (
+                  <p className="empty-state">Delivery records could not be loaded.</p>
+                ) : filteredDeliveries.length === 0 ? (
+                  <div className="delivery-empty-state">
+                    <Truck size={30} />
+                    <strong>{deliverySearch ? "No deliveries match your search." : "No volunteer deliveries have been created yet."}</strong>
+                    <span>Assign a volunteer to an allocation above to create the first delivery.</span>
+                  </div>
+                ) : (
+                  <div className="table-scroll">
+                    <table className="delivery-table">
+                      <thead>
+                        <tr>
+                          <th>DELIVERY</th>
+                          <th>ITEM / QTY</th>
+                          <th>VOLUNTEER</th>
+                          <th>DESTINATION</th>
+                          <th>STATUS</th>
+                          <th>NEXT ACTION</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredDeliveries.map((delivery) => (
+                          <tr key={delivery.id}>
+                            <td>
+                              <strong className="id-cell">{String(delivery.id).slice(0, 8).toUpperCase()}</strong>
+                              <small className="delivery-date">{formatDateTime(delivery.assignedAt)}</small>
+                            </td>
+                            <td><strong>{delivery.item}</strong><small className="delivery-date">{delivery.quantity} units</small></td>
+                            <td>{delivery.volunteerName}</td>
+                            <td><strong>{delivery.shelter}</strong><small className="delivery-date"><MapPin size={12} /> {delivery.location}</small></td>
+                            <td><StatusBadge status={delivery.status} /></td>
+                            <td>
+                              {delivery.status === "Assigned" ? (
+                                <button className="delivery-step-button" type="button" onClick={() => handleUpdateDeliveryStatus(delivery, "Picked Up")} disabled={Boolean(deliveryActionId) || Boolean(assigningAllocationId)}>
+                                  {deliveryActionId === delivery.id ? "Updating..." : "Mark picked up"}
+                                </button>
+                              ) : delivery.status === "Picked Up" ? (
+                                <button className="delivery-step-button delivery-step-button-complete" type="button" onClick={() => handleUpdateDeliveryStatus(delivery, "Delivered")} disabled={Boolean(deliveryActionId) || Boolean(assigningAllocationId)}>
+                                  {deliveryActionId === delivery.id ? "Updating..." : "Confirm delivered"}
+                                </button>
+                              ) : (
+                                <span className="delivery-complete-label"><CheckCircle2 size={14} /> Completed</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
             </section>
           )}
 
@@ -1157,13 +1444,13 @@ function App() {
                 </div>
                 <div className="stat-card">
                   <span>Active Volunteers</span>
-                  <h2>—</h2>
-                  <small>Volunteer integration pending</small>
+                  <h2>{loadingDeliveries ? "—" : activeVolunteerCount}</h2>
+                  <small>With an unfinished delivery</small>
                 </div>
                 <div className="stat-card">
                   <span>Deliveries Completed</span>
-                  <h2>{deliveries.filter((delivery) => delivery.status === "Delivered").length}</h2>
-                  <small>Preview delivery records</small>
+                  <h2>{loadingDeliveries ? "—" : completedDeliveries.length}</h2>
+                  <small>Confirmed delivery records in AWS</small>
                 </div>
               </div>
             </>
@@ -1386,6 +1673,19 @@ function App() {
       )}
     </div>
   );
+}
+
+function formatDateTime(value) {
+  if (!value) return "—";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
 }
 
 function StatusBadge({ status }) {
